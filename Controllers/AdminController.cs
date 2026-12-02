@@ -1,6 +1,7 @@
 ﻿using System.Security.Cryptography;
 using Cyber_lab1.Data;
 using Cyber_lab1.Models;
+using Cyber_lab1.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -11,9 +12,16 @@ namespace Cyber_lab1.Controllers;
 public class AdminController : Controller
 {
     private readonly AppDbContext _db;
+    private readonly SecurityLogService _log;
     private static readonly string[] OtpWords = { "rower", "szosa", "gory", "kawa", "las", "wiatr", "most", "rzeka", "slonce", "trasa" };
 
-    public AdminController(AppDbContext db) => _db = db;
+    public AdminController(AppDbContext db, SecurityLogService log)
+    {
+        _db = db;
+        _log = log;
+    }
+
+    private string AdminName => User.Identity?.Name ?? "ADMIN";
 
     private string GenerateOtp()
     {
@@ -48,6 +56,8 @@ public class AdminController : Controller
         _db.Users.Add(user);
         await _db.SaveChangesAsync();
 
+        await _log.LogAsync(AdminName, "USER_CREATED", $"Utworzono konto '{username}' z rolą '{role}' i hasłem OTP.", "Sukces");
+
         TempData["OtpMsg"] = $"Utworzono konto {username}. Hasło jednorazowe (ważne 12h): {otp}";
         return RedirectToAction("Index");
     }
@@ -64,6 +74,8 @@ public class AdminController : Controller
             user.IsOtp = true;
             user.OtpExpiresAt = DateTime.UtcNow.AddHours(12);
             await _db.SaveChangesAsync();
+
+            await _log.LogAsync(AdminName, "PASSWORD_RESET_OTP", $"Zresetowano hasło (wygenerowano OTP) dla użytkownika '{user.Username}'.", "Sukces");
             TempData["OtpMsg"] = $"Zresetowano hasło dla {user.Username}. Nowe OTP (ważne 12h): {otp}";
         }
         return RedirectToAction("Index");
@@ -73,7 +85,14 @@ public class AdminController : Controller
     public async Task<IActionResult> ChangeRole(int id, string role)
     {
         var user = await _db.Users.FindAsync(id);
-        if (user != null && user.Username != "ADMIN") { user.Role = role; await _db.SaveChangesAsync(); }
+        if (user != null && user.Username != "ADMIN")
+        {
+            string oldRole = user.Role;
+            user.Role = role;
+            await _db.SaveChangesAsync();
+
+            await _log.LogAsync(AdminName, "ROLE_CHANGED", $"Zmieniono rolę użytkownika '{user.Username}' z '{oldRole}' na '{role}'.", "Sukces");
+        }
         return RedirectToAction("Index");
     }
 
@@ -81,7 +100,16 @@ public class AdminController : Controller
     public async Task<IActionResult> ToggleBlock(int id)
     {
         var user = await _db.Users.FindAsync(id);
-        if (user != null && user.Username != "ADMIN") { user.IsBlocked = !user.IsBlocked; await _db.SaveChangesAsync(); }
+        if (user != null && user.Username != "ADMIN")
+        {
+            user.IsBlocked = !user.IsBlocked;
+            await _db.SaveChangesAsync();
+
+            if (user.IsBlocked)
+                await _log.LogAsync(AdminName, "USER_BLOCKED", $"Zablokowano konto użytkownika '{user.Username}'.", "Sukces");
+            else
+                await _log.LogAsync(AdminName, "USER_UNBLOCKED", $"Odblokowano konto użytkownika '{user.Username}'.", "Sukces");
+        }
         return RedirectToAction("Index");
     }
 
@@ -89,7 +117,14 @@ public class AdminController : Controller
     public async Task<IActionResult> DeleteUser(int id)
     {
         var user = await _db.Users.FindAsync(id);
-        if (user != null && user.Username != "ADMIN") { _db.Users.Remove(user); await _db.SaveChangesAsync(); }
+        if (user != null && user.Username != "ADMIN")
+        {
+            string deletedUsername = user.Username;
+            _db.Users.Remove(user);
+            await _db.SaveChangesAsync();
+
+            await _log.LogAsync(AdminName, "USER_DELETED", $"Usunięto konto użytkownika '{deletedUsername}'.", "Sukces");
+        }
         return RedirectToAction("Index");
     }
 
@@ -103,6 +138,10 @@ public class AdminController : Controller
         s.SessionTimeoutMinutes = sessionMinutes;
         s.MaxFailedAttempts = maxAttempts;
         await _db.SaveChangesAsync();
+
+        await _log.LogAsync(AdminName, "SETTINGS_UPDATED",
+            $"Zaktualizowano politykę: minLen={minLen}, slownik={enforceWords}, waznosc={validityDays}d, sesja={sessionMinutes}m, maxProb={maxAttempts}.",
+            "Sukces");
         return RedirectToAction("Index");
     }
 
@@ -111,8 +150,11 @@ public class AdminController : Controller
     {
         if (!string.IsNullOrWhiteSpace(word))
         {
-            _db.ForbiddenWords.Add(new ForbiddenWord { Word = word.Trim().ToLower() });
+            string cleanWord = word.Trim().ToLower();
+            _db.ForbiddenWords.Add(new ForbiddenWord { Word = cleanWord });
             await _db.SaveChangesAsync();
+
+            await _log.LogAsync(AdminName, "FORBIDDEN_WORD_ADDED", $"Dodano słowo zakazane: '{cleanWord}'.", "Sukces");
         }
         return RedirectToAction("Index");
     }
@@ -121,7 +163,14 @@ public class AdminController : Controller
     public async Task<IActionResult> DeleteWord(int id)
     {
         var w = await _db.ForbiddenWords.FindAsync(id);
-        if (w != null) { _db.ForbiddenWords.Remove(w); await _db.SaveChangesAsync(); }
+        if (w != null)
+        {
+            string removed = w.Word;
+            _db.ForbiddenWords.Remove(w);
+            await _db.SaveChangesAsync();
+
+            await _log.LogAsync(AdminName, "FORBIDDEN_WORD_DELETED", $"Usunięto słowo zakazane: '{removed}'.", "Sukces");
+        }
         return RedirectToAction("Index");
     }
 }

@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using Cyber_lab1.Data;
 using Cyber_lab1.Models;
+using Cyber_lab1.Services;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authorization;
@@ -16,6 +17,7 @@ public class AccountController : Controller
     private readonly AppDbContext _db;
     private readonly IHttpClientFactory _httpFactory;
     private readonly IConfiguration _config;
+    private readonly SecurityLogService _log;
 
     private static readonly Dictionary<string, string[]> Categories = new()
     {
@@ -25,11 +27,12 @@ public class AccountController : Controller
         ["Meble"] = new[] { "krzesło", "stół", "szafa", "łóżko", "biurko", "fotel" }
     };
 
-    public AccountController(AppDbContext db, IHttpClientFactory httpFactory, IConfiguration config)
+    public AccountController(AppDbContext db, IHttpClientFactory httpFactory, IConfiguration config, SecurityLogService log)
     {
         _db = db;
         _httpFactory = httpFactory;
         _config = config;
+        _log = log;
     }
 
     private void GenerateCaptcha()
@@ -70,14 +73,17 @@ public class AccountController : Controller
     [HttpPost]
     public async Task<IActionResult> Login(string username, string password, string? captchaAnswer, string? website)
     {
+        string cleanLogin = username?.Trim() ?? "-";
+
         if (!string.IsNullOrEmpty(website))
         {
+            await _log.LogAsync(cleanLogin, "HONEYPOT_TRAP", "Wypełniono ukryte pole formularza (honeypot bota).", "Błąd");
             GenerateCaptcha();
             ViewBag.Error = "Wykryto bota (wypełniono ukryte pole-pułapkę).";
             return View();
         }
 
-        if (string.Equals(username?.Trim(), "backup_admin", StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(cleanLogin, "backup_admin", StringComparison.OrdinalIgnoreCase))
         {
             string? canaryUrl = _config["Canarytokens:TrapAccountUrl"];
             if (!string.IsNullOrWhiteSpace(canaryUrl) && canaryUrl.StartsWith("http"))
@@ -87,8 +93,9 @@ public class AccountController : Controller
                     var client = _httpFactory.CreateClient();
                     await client.GetAsync(canaryUrl);
                 }
-                catch {}
+                catch { }
             }
+            await _log.LogAsync("backup_admin", "HONEYPOT_TRAP", "Próba użycia konta-pułapki 'backup_admin'.", "Błąd");
             GenerateCaptcha();
             ViewBag.Error = "Login lub hasło niepoprawne.";
             return View();
@@ -106,12 +113,13 @@ public class AccountController : Controller
             DateTime.UtcNow > expiresAt ||
             !string.Equals(captchaAnswer?.Trim(), expectedAnswer, StringComparison.OrdinalIgnoreCase))
         {
+            await _log.LogAsync(cleanLogin, "LOGIN_FAILED", "Nieudane logowanie: błędna lub wygasła odpowiedź CAPTCHA.", "Błąd");
             GenerateCaptcha();
             ViewBag.Error = "Błędna odpowiedź CAPTCHA lub zadanie wygasło (ważne 2 min).";
             return View();
         }
 
-        var user = await _db.Users.FirstOrDefaultAsync(u => u.Username == username);
+        var user = await _db.Users.FirstOrDefaultAsync(u => u.Username == cleanLogin);
         var settings = await _db.Settings.FirstAsync();
 
         if (user != null && user.LockoutEnd.HasValue)
@@ -119,6 +127,7 @@ public class AccountController : Controller
             if (user.LockoutEnd.Value > DateTime.UtcNow)
             {
                 var remaining = user.LockoutEnd.Value - DateTime.UtcNow;
+                await _log.LogAsync(user.Username, "LOGIN_FAILED", "Próba logowania na tymczasowo zablokowane konto.", "Błąd");
                 GenerateCaptcha();
                 ViewBag.Error = $"Konto tymczasowo zablokowane. Pozostały czas: {(int)remaining.TotalMinutes} min {remaining.Seconds} sek.";
                 return View();
@@ -141,6 +150,10 @@ public class AccountController : Controller
                     user.LockoutEnd = DateTime.UtcNow.AddMinutes(15);
                     user.FailedLoginAttempts = 0;
                     await _db.SaveChangesAsync();
+
+                    await _log.LogAsync(user.Username, "LOGIN_FAILED", "Niepoprawne hasło (przekroczono limit prób).", "Błąd");
+                    await _log.LogAsync(user.Username, "ACCOUNT_LOCKED", $"Automatyczna blokada konta na 15 min po {settings.MaxFailedAttempts} błędnych próbach.", "Sukces");
+
                     GenerateCaptcha();
                     ViewBag.Error = "Przekroczono limit błędnych prób. Konto zablokowane na 15 min 0 sek.";
                     return View();
@@ -148,6 +161,7 @@ public class AccountController : Controller
                 await _db.SaveChangesAsync();
             }
 
+            await _log.LogAsync(cleanLogin, "LOGIN_FAILED", "Niepoprawny login lub hasło.", "Błąd");
             GenerateCaptcha();
             ViewBag.Error = "Login lub hasło niepoprawne.";
             return View();
@@ -155,6 +169,7 @@ public class AccountController : Controller
 
         if (user.IsBlocked)
         {
+            await _log.LogAsync(user.Username, "LOGIN_FAILED", "Próba logowania na konto zablokowane przez administratora.", "Błąd");
             GenerateCaptcha();
             ViewBag.Error = "Konto jest zablokowane przez administratora.";
             return View();
@@ -162,6 +177,7 @@ public class AccountController : Controller
 
         if (user.IsOtp && user.OtpExpiresAt < DateTime.UtcNow)
         {
+            await _log.LogAsync(user.Username, "LOGIN_FAILED", "Próba logowania wygasłym hasłem jednorazowym OTP.", "Błąd");
             GenerateCaptcha();
             ViewBag.Error = "Hasło jednorazowe wygasło (minęło 12h).";
             return View();
@@ -193,6 +209,8 @@ public class AccountController : Controller
         await HttpContext.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme,
             new ClaimsPrincipal(new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme)), props);
 
+        await _log.LogAsync(user.Username, "LOGIN_SUCCESS", $"Pomyślne logowanie użytkownika (rola: {user.Role}).", "Sukces");
+
         if (user.MustChangePassword)
             return RedirectToAction("ChangePassword", new { firstLogin = true });
 
@@ -214,10 +232,12 @@ public class AccountController : Controller
     {
         ViewBag.FirstLogin = firstLogin;
         ViewBag.SiteKey = _config["Recaptcha:SiteKey"];
+        string currentUsername = User.Identity?.Name ?? "-";
 
         string recaptchaToken = Request.Form["g-recaptcha-response"].ToString();
         if (string.IsNullOrWhiteSpace(recaptchaToken))
         {
+            await _log.LogAsync(currentUsername, "PASSWORD_CHANGE_FAILED", "Brak tokenu reCAPTCHA podczas zmiany hasła.", "Błąd");
             ViewBag.Error = "Odrzucono żądanie: brak tokenu reCAPTCHA.";
             return View();
         }
@@ -236,6 +256,7 @@ public class AccountController : Controller
 
         if (!isSuccess)
         {
+            await _log.LogAsync(currentUsername, "PASSWORD_CHANGE_FAILED", "Niepoprawny token reCAPTCHA podczas zmiany hasła.", "Błąd");
             ViewBag.Error = "Odrzucono żądanie: niepoprawny token reCAPTCHA.";
             return View();
         }
@@ -245,12 +266,14 @@ public class AccountController : Controller
 
         if (!firstLogin && (string.IsNullOrEmpty(oldPassword) || !BCrypt.Net.BCrypt.Verify(oldPassword, user!.PasswordHash)))
         {
+            await _log.LogAsync(currentUsername, "PASSWORD_CHANGE_FAILED", "Podano niepoprawne obecne hasło.", "Błąd");
             ViewBag.Error = "Stare hasło jest niepoprawne.";
             return View();
         }
 
         if (newPassword != confirmPassword)
         {
+            await _log.LogAsync(currentUsername, "PASSWORD_CHANGE_FAILED", "Nowe hasło i potwierdzenie nie są identyczne.", "Błąd");
             ViewBag.Error = "Nowe hasła nie są identyczne.";
             return View();
         }
@@ -258,6 +281,7 @@ public class AccountController : Controller
         var settings = await _db.Settings.FirstAsync();
         if (newPassword.Length < settings.MinPasswordLength)
         {
+            await _log.LogAsync(currentUsername, "PASSWORD_CHANGE_FAILED", $"Nowe hasło krótsze niż wymagane {settings.MinPasswordLength} znaków.", "Błąd");
             ViewBag.Error = $"Hasło musi mieć min. {settings.MinPasswordLength} znaków.";
             return View();
         }
@@ -269,6 +293,7 @@ public class AccountController : Controller
             {
                 if (newPassword.Contains(w, StringComparison.OrdinalIgnoreCase))
                 {
+                    await _log.LogAsync(currentUsername, "PASSWORD_CHANGE_FAILED", "Nowe hasło zawiera słowo ze słownika słów zakazanych.", "Błąd");
                     ViewBag.Error = $"Hasło zawiera zakazane słowo: {w}";
                     return View();
                 }
@@ -278,6 +303,7 @@ public class AccountController : Controller
         var history = await _db.PasswordHistories.Where(h => h.UserId == userId).ToListAsync();
         if (history.Any(h => BCrypt.Net.BCrypt.Verify(newPassword, h.PasswordHash)))
         {
+            await _log.LogAsync(currentUsername, "PASSWORD_CHANGE_FAILED", "Próba ponownego użycia historycznego hasła.", "Błąd");
             ViewBag.Error = "Hasło było już wcześniej używane.";
             return View();
         }
@@ -291,18 +317,25 @@ public class AccountController : Controller
         _db.PasswordHistories.Add(new PasswordHistory { UserId = userId, PasswordHash = newHash });
         await _db.SaveChangesAsync();
 
+        await _log.LogAsync(currentUsername, "PASSWORD_CHANGE_SUCCESS", "Użytkownik pomyślnie zmienił swoje hasło.", "Sukces");
+
         TempData["Msg"] = "Hasło zostało zmienione.";
         return RedirectToAction("Index", "Home");
     }
 
     public async Task<IActionResult> Logout()
     {
+        string currentUsername = User.Identity?.Name ?? "-";
+        await _log.LogAsync(currentUsername, "LOGOUT", "Wylogowanie użytkownika z systemu.", "Sukces");
         await HttpContext.SignOutAsync();
         return RedirectToAction("Login");
     }
 
-    public IActionResult AccessDenied()
+    public async Task<IActionResult> AccessDenied()
     {
+        string currentUsername = User.Identity?.Name ?? "Anonim";
+        string returnUrl = HttpContext.Request.Query["ReturnUrl"].ToString();
+        await _log.LogAsync(currentUsername, "ACCESS_DENIED", $"Odmowa dostępu (HTTP 403) do zasobu: {returnUrl}", "Błąd");
         Response.StatusCode = 403;
         return View();
     }

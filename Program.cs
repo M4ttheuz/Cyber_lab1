@@ -1,4 +1,5 @@
 using Cyber_lab1.Data;
+using Cyber_lab1.Services;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.EntityFrameworkCore;
 
@@ -6,6 +7,8 @@ var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddControllersWithViews();
 builder.Services.AddDbContext<AppDbContext>(opt => opt.UseSqlite("Data Source=app.db"));
+builder.Services.AddHttpContextAccessor();
+builder.Services.AddScoped<SecurityLogService>();
 
 builder.Services.AddDistributedMemoryCache();
 builder.Services.AddSession(opt =>

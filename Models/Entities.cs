@@ -40,3 +40,27 @@ public class SystemSettings
     public int SessionTimeoutMinutes { get; set; } = 15;
     public int MaxFailedAttempts { get; set; } = 3;
 }
+
+public class SecurityLog
+{
+    public int Id { get; set; }
+    public DateTime TimestampUtc { get; set; }
+    public string Username { get; set; } = string.Empty;
+    public string IpAddress { get; set; } = string.Empty;
+    public string Action { get; set; } = string.Empty;
+    public string Description { get; set; } = string.Empty;
+    public string Outcome { get; set; } = string.Empty;
+    public string PreviousHash { get; set; } = string.Empty;
+    public string Hash { get; set; } = string.Empty;
+}
+
+public class SecurityAlert
+{
+    public int Id { get; set; }
+    public DateTime CreatedAtUtc { get; set; }
+    public string RuleName { get; set; } = string.Empty;
+    public string Message { get; set; } = string.Empty;
+    public bool IsAcknowledged { get; set; } = false;
+    public string? AcknowledgedBy { get; set; }
+    public DateTime? AcknowledgedAtUtc { get; set; }
+}

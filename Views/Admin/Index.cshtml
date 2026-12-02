@@ -7,7 +7,10 @@
 }
 
 <h2>Panel Administratora</h2>
-<p><a asp-controller="Home" asp-action="Index">Powrót na stronę główną</a></p>
+<p>
+    <a asp-controller="Home" asp-action="Index">Powrót na stronę główną</a> |
+    <a asp-controller="Logs" asp-action="Index"><strong>Dziennik zdarzeń bezpieczeństwa i alerty</strong></a>
+</p>
 
 @if (TempData["OtpMsg"] != null)
 {

@@ -1,5 +1,6 @@
-﻿<!DOCTYPE html>
-<html lang="en">
+﻿@inject Cyber_lab1.Data.AppDbContext Db
+<!DOCTYPE html>
+<html lang="pl">
 <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -23,12 +24,48 @@
                         <li class="nav-item">
                             <a class="nav-link text-dark" asp-area="" asp-controller="Home" asp-action="Index">Home</a>
                         </li>
+                        @if (User.IsInRole("Administrator"))
+                        {
+                            <li class="nav-item">
+                                <a class="nav-link text-dark" asp-controller="Admin" asp-action="Index">Panel Admina</a>
+                            </li>
+                            <li class="nav-item">
+                                <a class="nav-link text-danger fw-bold" asp-controller="Logs" asp-action="Index">Dziennik zdarzeń (SIEM)</a>
+                            </li>
+                        }
                     </ul>
+                    @if (User.Identity?.IsAuthenticated == true)
+                    {
+                        <span class="navbar-text me-3">Zalogowany: <strong>@User.Identity.Name</strong></span>
+                        <a class="btn btn-outline-secondary btn-sm" asp-controller="Account" asp-action="Logout">Wyloguj</a>
+                    }
                 </div>
             </div>
         </nav>
     </header>
     <div class="container">
+        @if (User.IsInRole("Administrator"))
+        {
+            var activeAlerts = Db.SecurityAlerts
+                .Where(a => !a.IsAcknowledged)
+                .OrderByDescending(a => a.Id)
+                .ToList();
+
+            foreach (var alert in activeAlerts)
+            {
+                <div class="alert alert-danger d-flex justify-content-between align-items-center" role="alert">
+                    <div>
+                        <strong>[@alert.CreatedAtUtc.ToString("HH:mm:ss") UTC]</strong> @alert.Message
+                    </div>
+                    <form method="post" asp-controller="Logs" asp-action="AcknowledgeAlert" style="margin-left: 15px;">
+                        <input type="hidden" name="id" value="@alert.Id" />
+                        <input type="hidden" name="returnUrl" value="@Context.Request.Path" />
+                        <button type="submit" class="btn btn-sm btn-outline-dark">Potwierdź</button>
+                    </form>
+                </div>
+            }
+        }
+
         <main role="main" class="pb-3">
             @RenderBody()
         </main>
